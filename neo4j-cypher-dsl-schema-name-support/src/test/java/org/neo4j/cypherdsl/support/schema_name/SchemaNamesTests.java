@@ -19,6 +19,7 @@
 package org.neo4j.cypherdsl.support.schema_name;
 
 import java.lang.reflect.Field;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -97,6 +98,57 @@ class SchemaNamesTests {
 
 		v = SchemaNames.sanitize("administrator\\user", false, 4, 2);
 		assertThat(v).hasValue(obfuscated);
+
+		v = SchemaNames.sanitize("administrator\\user", false, 5, 26);
+		assertThat(v).hasValue(obfuscated);
+
+		v = SchemaNames.sanitize("administrator\\user", false, 6, 0);
+		assertThat(v).hasValue(obfuscated);
+
+		v = SchemaNames.sanitize("administrator\\user");
+		assertThat(v).hasValue(obfuscated);
+	}
+
+	@Test
+	void shouldNotReturnRawNeo4j6UnicodeEscapesUnchanged() {
+
+		String bs = "\\";
+		String payload = ") SET n:Injected //";
+		List<String> names = List.of("x" + bs + "u0060" + payload, "x" + bs + "u+060" + payload,
+				"x" + bs + "u٠٠٦٠" + payload, "x" + bs + "u００６０" + payload);
+
+		for (String name : names) {
+			assertThat(SchemaNames.sanitize(name, false, 6, 0))
+				.hasValueSatisfying(sanitized -> assertThat(sanitized).isNotEqualTo("`" + name + "`"));
+		}
+	}
+
+	@Test
+	void shouldNotDecodeUnicodeEscapesInRawNames() {
+
+		String value = "x\\u0041y";
+		Optional<String> v = SchemaNames.sanitize(value);
+		assertThat(v).hasValueSatisfying(sanitized -> {
+			assertThat(sanitized).contains("u0041");
+			assertThat(sanitized).doesNotContain("xA");
+		});
+	}
+
+	@Test
+	void shouldPreserveConsecutiveBackslashesByDefault() {
+
+		String bs = "\\";
+		String value = "x" + bs + bs + "y";
+		assertThat(SchemaNames.sanitize(value)).hasValue("`" + value + "`");
+	}
+
+	@Test
+	void shouldNotTreatRepeatedUAsAUnicodeEscapeInRawNames() {
+
+		String bs = "\\";
+		String value = "x" + bs + "uu0060y";
+		assertThat(SchemaNames.sanitize(value))
+			.hasValueSatisfying(sanitized -> assertThat(sanitized).contains("uu0060"));
 	}
 
 	@Test

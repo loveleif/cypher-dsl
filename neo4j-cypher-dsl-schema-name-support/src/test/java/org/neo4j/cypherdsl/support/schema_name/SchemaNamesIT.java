@@ -55,7 +55,16 @@ class SchemaNamesIT {
 
 	private static final Map<Neo4jContainer, Driver> CACHED_CONNECTIONS = Collections.synchronizedMap(new HashMap<>());
 
+	private static final Map<String, Neo4jContainer> CACHED_SERVERS = Collections.synchronizedMap(new HashMap<>());
+
 	private static final String LATEST_VERSION = "4.4";
+
+	private static final List<VersionUnderTest> RAW_NAME_VERSIONS = List.of(
+			new VersionUnderTest("Neo4j 4.4", "4.4", 4, 4), new VersionUnderTest("Neo4j 5.26", "5.26", 5, 26),
+			new VersionUnderTest("Neo4j 6.0", "6.0", 6, 0),
+			new VersionUnderTest("Default settings (Neo4j 6.0)", "6.0", -1, -1));
+
+	private static final String INJECTION_PAYLOAD = ") SET n:Injected //";
 
 	private static final List<TestItem> TEST_DATA = Arrays.asList(
 			new TestItem(Category.Q, "Simple label", "ABC", "ABC"),
@@ -107,9 +116,55 @@ class SchemaNamesIT {
 				DRIVER_CONFIG);
 	}
 
+	private static Neo4jContainer newServerInstance(String version) {
+		return CACHED_SERVERS.computeIfAbsent(version, image -> {
+			@SuppressWarnings("resource")
+			Neo4jContainer server = new Neo4jContainer("neo4j:" + image).withReuse(true);
+			server.start();
+			return server;
+		});
+	}
+
+	private static void assertRawNameRoundTrip(Neo4jContainer neo4j, int major, int minor, String name) {
+
+		String schemaName = SchemaNames.sanitize(name, false, major, minor).orElseThrow(NoSuchElementException::new);
+		Driver driver = CACHED_CONNECTIONS.computeIfAbsent(neo4j, SchemaNamesIT::newDriverInstance);
+		try (Session session = driver.session()) {
+			Node node = session.run(String.format("CREATE (n:%s) RETURN n", schemaName)).single().get(0).asNode();
+			assertThat(node.labels()).containsExactly(name);
+		}
+	}
+
 	@AfterAll
 	static void closeConnections() {
 		CACHED_CONNECTIONS.values().forEach(Driver::close);
+	}
+
+	@TestFactory
+	Stream<DynamicNode> shouldPreserveRawNamesWithoutInjectionOnAllSupportedVersions() {
+
+		String bs = "\\";
+		List<String> injectionNames = List.of("x" + bs + "u0060" + INJECTION_PAYLOAD,
+				"x" + bs + "u+060" + INJECTION_PAYLOAD, "x" + bs + "u٠٠٦٠" + INJECTION_PAYLOAD,
+				"x" + bs + "u００６０" + INJECTION_PAYLOAD);
+		List<String> roundTripNames = List.of(bs + "u0060atStart", "x" + bs + "u0060" + bs + "u0060y",
+				"x" + bs + bs + bs + "u0060y", "x" + bs + bs + "u0060y", "x" + bs + bs + "y", "x" + bs + "u0041y",
+				"x" + bs + "uu0060y");
+
+		return RAW_NAME_VERSIONS.stream().map(version -> {
+			Neo4jContainer neo4j = newServerInstance(version.image());
+
+			Stream<DynamicTest> injectionTests = injectionNames.stream()
+				.map(name -> DynamicTest.dynamicTest("Injection: " + name,
+						() -> assertRawNameRoundTrip(neo4j, version.major(), version.minor(), name)));
+
+			Stream<DynamicTest> roundTripTests = roundTripNames.stream()
+				.map(name -> DynamicTest.dynamicTest("Round trip: " + name,
+						() -> assertRawNameRoundTrip(neo4j, version.major(), version.minor(), name)));
+
+			return DynamicContainer.dynamicContainer(version.description(),
+					Stream.concat(injectionTests, roundTripTests));
+		});
 	}
 
 	@TestFactory
@@ -122,9 +177,7 @@ class SchemaNamesIT {
 			versions = Stream.of(LATEST_VERSION);
 		}
 		return versions.map(version -> {
-			@SuppressWarnings("resource")
-			Neo4jContainer neo4j = new Neo4jContainer("neo4j:" + version).withReuse(true);
-			neo4j.start();
+			Neo4jContainer neo4j = newServerInstance(version);
 
 			String[] majorMinor = version.split("\\.");
 			int major;
@@ -177,6 +230,9 @@ class SchemaNamesIT {
 	}
 
 	record TestItem(Category category, String description, String input, String expected) {
+	}
+
+	record VersionUnderTest(String description, String image, int major, int minor) {
 	}
 
 }
